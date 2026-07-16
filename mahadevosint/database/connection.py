@@ -1,32 +1,39 @@
-from sqlalchemy import create_engine, event
-from sqlalchemy.orm import declarative_base, sessionmaker
+import pymongo
 from mahadevosint.config.settings import settings
 
-engine = create_engine(
-    settings.db_url,
-    connect_args={"check_same_thread": False} if "sqlite" in settings.db_url else {}
-)
+client = None
+db = None
 
-@event.listens_for(engine, "connect")
-def set_sqlite_pragma(dbapi_connection, connection_record):
-    if "sqlite" in settings.db_url:
-        cursor = dbapi_connection.cursor()
-        cursor.execute("PRAGMA journal_mode=WAL")
-        cursor.execute("PRAGMA synchronous=NORMAL")
-        cursor.execute("PRAGMA cache_size=-2000")
-        cursor.execute("PRAGMA foreign_keys=ON")
-        cursor.close()
+class MongoSession:
+    def __init__(self, database):
+        self.database = database
+    def __getitem__(self, name):
+        return self.database[name]
+    def __getattr__(self, name):
+        return getattr(self.database, name)
+    def close(self):
+        # Session close is a no-op for pymongo client shared instance
+        pass
 
-SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+def get_mongo_client():
+    global client, db
+    if not client:
+        # Establish connection client instance
+        client = pymongo.MongoClient(settings.mongo_uri)
+        db = client["mahadevosint"]
+    return db
 
-Base = declarative_base()
+def SessionLocal():
+    return MongoSession(get_mongo_client())
 
 def init_db():
-    Base.metadata.create_all(bind=engine)
+    database = get_mongo_client()
+    # Create optimized indexing constraints
+    database.search_history.create_index("id", unique=True)
+    database.search_history.create_index("module_name")
+    database.search_history.create_index("query_target")
+    database.search_history.create_index("country_code")
+    database.search_history.create_index("domain_name")
 
 def get_db():
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
+    return SessionLocal()

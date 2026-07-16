@@ -1,26 +1,37 @@
 from datetime import datetime, timezone
-from sqlalchemy import Column, Integer, String, Text, DateTime
-from mahadevosint.database.connection import Base
 
-class SearchHistory(Base):
-    __tablename__ = "search_history"
-
-    id = Column(Integer, primary_key=True, index=True, autoincrement=True)
-    module_name = Column(String(50), nullable=False, index=True)
-    query_target = Column(String(255), nullable=False, index=True)
-    timestamp = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
-    status = Column(String(50), nullable=False, default="success")
-    results_json = Column(Text, nullable=True)
-    
-    country_code = Column(String(10), nullable=True, index=True)
-    domain_name = Column(String(255), nullable=True, index=True)
+class SearchHistory:
+    def __init__(self, doc):
+        self.id = doc.get("id")
+        self.module_name = doc.get("module_name")
+        self.query_target = doc.get("query_target")
+        self.status = doc.get("status", "success")
+        self.results_json = doc.get("results_json")
+        self.country_code = doc.get("country_code")
+        self.domain_name = doc.get("domain_name")
+        
+        # Format timestamp properly
+        ts = doc.get("timestamp")
+        if isinstance(ts, str):
+            try:
+                self.timestamp = datetime.fromisoformat(ts)
+            except Exception:
+                self.timestamp = ts
+        else:
+            self.timestamp = ts
 
     def to_dict(self):
+        ts_str = None
+        if hasattr(self.timestamp, "isoformat"):
+            ts_str = self.timestamp.isoformat()
+        elif self.timestamp:
+            ts_str = str(self.timestamp)
+            
         return {
             "id": self.id,
             "module_name": self.module_name,
             "query_target": self.query_target,
-            "timestamp": self.timestamp.isoformat() if self.timestamp else None,
+            "timestamp": ts_str,
             "status": self.status,
             "country_code": self.country_code,
             "domain_name": self.domain_name

@@ -1,20 +1,142 @@
 import unittest
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-from mahadevosint.database.connection import Base
+from datetime import datetime, timezone
 from mahadevosint.database.repository import HistoryRepository
+
+class MockCollection:
+    def __init__(self):
+        self.docs = []
+
+    def count_documents(self, filter_query=None):
+        return len(self.docs)
+
+    def insert_one(self, doc):
+        self.docs.append(doc)
+
+    def find(self, filter_query=None):
+        class MockCursor:
+            def __init__(self, data):
+                self.data = data
+            def sort(self, key, order=1):
+                # Simple sort by timestamp if available
+                try:
+                    self.data = sorted(self.data, key=lambda x: x.get("timestamp", datetime.min), reverse=True)
+                except Exception:
+                    pass
+                return self
+            def skip(self, offset):
+                self.data = self.data[offset:]
+                return self
+            def limit(self, limit_val):
+                self.data = self.data[:limit_val]
+                return self
+            def __iter__(self):
+                return iter(self.data)
+        
+        filtered = self.docs
+        if filter_query:
+            filtered = []
+            for doc in self.docs:
+                matches = True
+                for k, v in filter_query.items():
+                    if isinstance(v, dict) and "$regex" in v:
+                        import re
+                        pattern = v["$regex"]
+                        if not re.search(pattern, doc.get(k, ""), re.IGNORECASE):
+                            matches = False
+                    elif doc.get(k) != v:
+                        matches = False
+                if matches:
+                    filtered.append(doc)
+                    
+        return MockCursor(filtered)
+
+    def find_one(self, filter_query):
+        for doc in self.docs:
+            matches = True
+            for k, v in filter_query.items():
+                if doc.get(k) != v:
+                    matches = False
+            if matches:
+                return doc
+        return None
+
+    def delete_one(self, filter_query):
+        class MockDeleteResult:
+            def __init__(self, count):
+                self.deleted_count = count
+        
+        for idx, doc in enumerate(self.docs):
+            matches = True
+            for k, v in filter_query.items():
+                if doc.get(k) != v:
+                    matches = False
+            if matches:
+                self.docs.pop(idx)
+                return MockDeleteResult(1)
+        return MockDeleteResult(0)
+
+    def delete_many(self, filter_query):
+        class MockDeleteResult:
+            def __init__(self, count):
+                self.deleted_count = count
+        
+        initial_count = len(self.docs)
+        self.docs.clear()
+        return MockDeleteResult(initial_count)
+
+    def aggregate(self, pipeline):
+        # Find match and group stages in pipeline
+        match_stage = {}
+        group_stage = {}
+        for stage in pipeline:
+            if "$match" in stage:
+                match_stage = stage["$match"]
+            if "$group" in stage:
+                group_stage = stage["$group"]
+                
+        results = []
+        if "_id" in group_stage:
+            group_field = group_stage["_id"].replace("$", "")
+            counts = {}
+            for doc in self.docs:
+                # Apply match filter if any
+                if match_stage:
+                    skip = False
+                    for k, v in match_stage.items():
+                        if isinstance(v, dict):
+                            for op, op_val in v.items():
+                                if op == "$ne" and (doc.get(k) == op_val or doc.get(k) is None):
+                                    skip = True
+                        elif doc.get(k) != v:
+                            skip = True
+                    if skip:
+                        continue
+                        
+                val = doc.get(group_field)
+                counts[val] = counts.get(val, 0) + 1
+            for k, v in counts.items():
+                results.append({"_id": k, "count": v})
+                
+        # Handle sort stage if present
+        for stage in pipeline:
+            if "$sort" in stage:
+                results = sorted(results, key=lambda x: x.get("count", 0), reverse=True)
+            if "$limit" in stage:
+                results = results[:stage["$limit"]]
+                
+        return results
+
+class MockDB:
+    def __init__(self):
+        self.collection = MockCollection()
+
+    def __getitem__(self, name):
+        return self.collection
 
 class TestDatabaseModule(unittest.TestCase):
     def setUp(self):
-        self.engine = create_engine("sqlite:///:memory:")
-        Base.metadata.create_all(bind=self.engine)
-        self.Session = sessionmaker(bind=self.engine)
-        self.session = self.Session()
-        self.repo = HistoryRepository(self.session)
-
-    def tearDown(self):
-        self.session.close()
-        Base.metadata.drop_all(bind=self.engine)
+        self.db = MockDB()
+        self.repo = HistoryRepository(self.db)
 
     def test_add_and_get_record(self):
         res_data = {"test_key": "test_val"}

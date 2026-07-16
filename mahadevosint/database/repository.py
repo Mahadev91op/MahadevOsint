@@ -1,13 +1,12 @@
 import json
 from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional
-from sqlalchemy.orm import Session
-from sqlalchemy import func
 from mahadevosint.database.models import SearchHistory
 
 class HistoryRepository:
-    def __init__(self, db: Session):
+    def __init__(self, db):
         self.db = db
+        self.collection = db["search_history"]
 
     def add_record(
         self,
@@ -18,19 +17,21 @@ class HistoryRepository:
         country_code: Optional[str] = None,
         domain_name: Optional[str] = None
     ) -> SearchHistory:
-        record = SearchHistory(
-            module_name=module_name,
-            query_target=query_target,
-            results_json=json.dumps(results) if results else None,
-            status=status,
-            country_code=country_code,
-            domain_name=domain_name,
-            timestamp=datetime.now(timezone.utc)
-        )
-        self.db.add(record)
-        self.db.commit()
-        self.db.refresh(record)
-        return record
+        # Generate sequential auto-incrementing ID
+        next_id = self.collection.count_documents({}) + 1
+        
+        doc = {
+            "id": next_id,
+            "module_name": module_name,
+            "query_target": query_target,
+            "results_json": json.dumps(results) if results else None,
+            "status": status,
+            "country_code": country_code,
+            "domain_name": domain_name,
+            "timestamp": datetime.now(timezone.utc)
+        }
+        self.collection.insert_one(doc)
+        return SearchHistory(doc)
 
     def get_history(
         self,
@@ -39,62 +40,53 @@ class HistoryRepository:
         limit: int = 50,
         offset: int = 0
     ) -> List[SearchHistory]:
-        query = self.db.query(SearchHistory)
-        
+        query = {}
         if module_name:
-            query = query.filter(SearchHistory.module_name == module_name)
+            query["module_name"] = module_name
         if query_target:
-            query = query.filter(SearchHistory.query_target.contains(query_target))
+            query["query_target"] = {"$regex": query_target, "$options": "i"}
             
-        return query.order_by(SearchHistory.timestamp.desc()).limit(limit).offset(offset).all()
+        cursor = self.collection.find(query).sort("timestamp", -1).skip(offset).limit(limit)
+        return [SearchHistory(doc) for doc in cursor]
 
     def get_record_by_id(self, record_id: int) -> Optional[SearchHistory]:
-        return self.db.query(SearchHistory).filter(SearchHistory.id == record_id).first()
+        doc = self.collection.find_one({"id": record_id})
+        return SearchHistory(doc) if doc else None
 
     def delete_record(self, record_id: int) -> bool:
-        record = self.get_record_by_id(record_id)
-        if record:
-            self.db.delete(record)
-            self.db.commit()
-            return True
-        return False
+        res = self.collection.delete_one({"id": record_id})
+        return res.deleted_count > 0
 
     def clear_all_history(self) -> int:
-        deleted_count = self.db.query(SearchHistory).delete()
-        self.db.commit()
-        return deleted_count
+        res = self.collection.delete_many({})
+        return res.deleted_count
 
     def get_total_searches(self) -> int:
-        return self.db.query(func.count(SearchHistory.id)).scalar() or 0
+        return self.collection.count_documents({})
 
     def get_module_stats(self) -> Dict[str, int]:
-        results = (
-            self.db.query(SearchHistory.module_name, func.count(SearchHistory.id))
-            .group_by(SearchHistory.module_name)
-            .all()
-        )
-        return {module_name: count for module_name, count in results}
+        pipeline = [
+            {"$group": {"_id": "$module_name", "count": {"$sum": 1}}}
+        ]
+        cursor = self.collection.aggregate(pipeline)
+        return {doc["_id"]: doc["count"] for doc in cursor if doc["_id"]}
 
     def get_top_countries(self, limit: int = 5) -> List[Dict[str, Any]]:
-        results = (
-            self.db.query(SearchHistory.country_code, func.count(SearchHistory.id))
-            .filter(SearchHistory.country_code.isnot(None))
-            .filter(SearchHistory.country_code != "")
-            .group_by(SearchHistory.country_code)
-            .order_by(func.count(SearchHistory.id).desc())
-            .limit(limit)
-            .all()
-        )
-        return [{"country_code": r[0], "count": r[1]} for r in results]
+        pipeline = [
+            {"$match": {"country_code": {"$ne": None, "$ne": ""}}},
+            {"$group": {"_id": "$country_code", "count": {"$sum": 1}}},
+            {"$sort": {"count": -1}},
+            {"$limit": limit}
+        ]
+        cursor = self.collection.aggregate(pipeline)
+        return [{"country_code": doc["_id"], "count": doc["count"]} for doc in cursor]
 
     def get_top_domains(self, limit: int = 5) -> List[Dict[str, Any]]:
-        results = (
-            self.db.query(SearchHistory.domain_name, func.count(SearchHistory.id))
-            .filter(SearchHistory.domain_name.isnot(None))
-            .filter(SearchHistory.domain_name != "")
-            .group_by(SearchHistory.domain_name)
-            .order_by(func.count(SearchHistory.id).desc())
-            .limit(limit)
-            .all()
-        )
-        return [{"domain_name": r[0], "count": r[1]} for r in results]
+        pipeline = [
+            {"$match": {"domain_name": {"$ne": None, "$ne": ""}}},
+            {"$group": {"_id": "$domain_name", "count": {"$sum": 1}}},
+            {"$sort": {"count": -1}},
+            {"$limit": limit}
+        ]
+        cursor = self.collection.aggregate(pipeline)
+        return [{"domain_name": doc["_id"], "count": doc["count"]} for doc in cursor]

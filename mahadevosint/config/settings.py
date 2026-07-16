@@ -129,6 +129,7 @@ class Settings:
 
     def _load_defaults(self):
         self.db_url = f"sqlite:///{self.workspace_dir / 'history.db'}"
+        self.mongo_uri = "mongodb+srv://mahadevtanti191_db_user:maha123@cluster0.g8mfvlt.mongodb.net/?retryWrites=true&w=majority"
         self.exports_dir = self.workspace_dir / "exports"
         self.reports_dir = self.workspace_dir / "reports"
         self.logs_dir = self.workspace_dir / "logs"
@@ -154,6 +155,7 @@ class Settings:
                     data = tomllib.load(f)
                     
                     self.db_url = data.get("db_url", self.db_url)
+                    self.mongo_uri = data.get("mongo_uri", self.mongo_uri)
                     
                     exports_path = data.get("exports_dir")
                     if exports_path:
@@ -181,6 +183,7 @@ class Settings:
 
     def _load_from_env(self):
         self.db_url = os.getenv("MAHADEVOSINT_DB_URL", self.db_url)
+        self.mongo_uri = os.getenv("MAHADEVOSINT_MONGO_URI", self.mongo_uri)
         exports_env = os.getenv("MAHADEVOSINT_EXPORTS_DIR")
         if exports_env:
             self.exports_dir = Path(exports_env)
@@ -242,6 +245,7 @@ class Settings:
     def save_to_file(self):
         data = {
             "db_url": self.db_url,
+            "mongo_uri": self.mongo_uri,
             "exports_dir": str(self.exports_dir),
             "reports_dir": str(self.reports_dir),
             "logs_dir": str(self.logs_dir),
